@@ -16,6 +16,8 @@
 
     <properties>
         <asc.version>0.0.1-SNAPSHOT</asc.version>
+        <edd.org.version>0.0.1-SNAPSHOT</edd.org.version>
+        <edd.dict.version>0.0.1-SNAPSHOT</edd.dict.version>
     </properties>
 
     <dependencies>
@@ -23,6 +25,20 @@
             <groupId>net.hwyz.iov.cloud.afs</groupId>
             <artifactId>afs-asc-api</artifactId>
             <version>${asc.version}</version>
+        </dependency>
+
+        <!-- 上游依赖：EDD-ORG 扩展门店基础资料契约（EDD-ORG-DSN-CR-005） -->
+        <dependency>
+            <groupId>net.hwyz.iov.cloud.edd</groupId>
+            <artifactId>edd-org-api</artifactId>
+            <version>${edd.org.version}</version>
+        </dependency>
+
+        <!-- 上游依赖：EDD-DICT 数据字典 Feign API（服务能力字典驱动） -->
+        <dependency>
+            <groupId>net.hwyz.iov.cloud.edd</groupId>
+            <artifactId>edd-dict-api</artifactId>
+            <version>${edd.dict.version}</version>
         </dependency>
 
         <!-- 框架: MySQL -->
@@ -74,7 +90,7 @@
                 <artifactId>flyway-maven-plugin</artifactId>
                 <version>9.22.3</version>
                 <configuration>
-                    <url>jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:db_es}</url>
+                    <url>jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:db_asc}</url>
                     <user>${DB_USER:root}</user>
                     <password>${DB_PASSWORD:}</password>
                 </configuration>

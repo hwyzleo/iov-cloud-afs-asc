@@ -1,0 +1,39 @@
+server:
+  port: ${SERVER_PORT:10408}
+
+spring:
+  application:
+    name: afs-asc
+  cloud:
+    openfeign:
+      client:
+        config:
+          # 上游 EDD-ORG / EDD-DICT 短超时，失败由降级/fail-safe 处理
+          default:
+            connect-timeout: ${ASC_FEIGN_CONNECT_TIMEOUT:1000}
+            read-timeout: ${ASC_FEIGN_READ_TIMEOUT:3000}
+
+mybatis-plus:
+  type-aliases-package: net.hwyz.iov.cloud.afs.asc.service.infrastructure.persistence.po
+  configuration:
+    map-underscore-to-camel-case: true
+    jdbc-type-for-null: 'NULL'
+
+iov:
+  web:
+    jackson:
+      # 业务时区固定 Asia/Shanghai（AFS-ASC-DSN-CR-001 D-004/Q8）
+      zone-id: Asia/Shanghai
+  mysql:
+    # 新服务显式 fail：Mapper 语句缺失在业务流量前阻断启动
+    mapper-validation:
+      mode: fail
+
+asc:
+  service-network:
+    # 服务能力字典 code（EDD-DICT；产品清单联调前未配置时接口返回 [] 且仅做结构校验）
+    capability-dictionary-code: ${ASC_CAPABILITY_DICT_CODE:afs_service_capability}
+
+logging:
+  level:
+    net.hwyz.iov.cloud.afs.asc: ${ASC_LOG_LEVEL:INFO}
