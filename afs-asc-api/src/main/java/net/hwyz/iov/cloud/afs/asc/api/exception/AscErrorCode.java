@@ -33,7 +33,7 @@ public enum AscErrorCode implements ErrorCode {
     ACCEPT_STATUS_TRANSITION_INVALID("501008", "接单状态非法流转"),
     /** 乐观锁版本冲突 */
     ROW_VERSION_CONFLICT("501009", "数据版本冲突，请刷新后重试"),
-    /** 服务能力编码非法（结构非法或不在启用字典项内） */
+    /** 服务能力编码非法（结构非法或不在启用能力配置项内） */
     CAPABILITY_CODE_INVALID("501010", "服务能力编码非法");
 
     private final String code;

@@ -67,7 +67,7 @@ public class ServiceNetworkAppService {
     private final ServiceNetworkCapabilityMapper serviceNetworkCapabilityMapper;
     private final OrgDealershipClient orgDealershipClient;
     private final ServiceNetworkStatusEvaluator statusEvaluator;
-    private final CapabilityDictionaryService capabilityDictionaryService;
+    private final CapabilityConfigService capabilityConfigService;
 
     // ==================== MPT 管理后台 ====================
 
@@ -124,12 +124,12 @@ public class ServiceNetworkAppService {
         ServiceNetworkPo archive = requireActiveArchive(code);
         OrgLookupResult orgLookup = orgDealershipClient.lookupByCodes(List.of(code));
         List<String> capabilities = loadCapabilityCodes(archive.getId());
-        capabilityDictionaryService.warnMissingCapabilityCodes(capabilities);
+        capabilityConfigService.warnMissingCapabilityCodes(capabilities);
         return toMptVo(archive, orgLookup, capabilities);
     }
 
     /**
-     * 新建售后网点档案（唯一代码、ORG 存在/有效/基础前置、授权有效期、能力结构/字典校验；主表+能力同事务）。
+     * 新建售后网点档案（唯一代码、ORG 存在/有效/基础前置、授权有效期、能力结构/配置校验；主表+能力同事务）。
      */
     @Transactional(rollbackFor = Exception.class)
     public ServiceNetworkMptVo create(ServiceNetworkCreateVo request) {
@@ -166,7 +166,7 @@ public class ServiceNetworkAppService {
         AcceptStatus acceptStatus = parseCreateAcceptStatus(request.getAcceptStatus());
         validateAuthorizationPeriod(authorizationStatus, request.getAuthorizationStartDate(),
                 request.getAuthorizationEndDate());
-        List<String> capabilities = capabilityDictionaryService
+        List<String> capabilities = capabilityConfigService
                 .validateAndNormalizeCodes(request.getCapabilityCodes());
         String description = normalizeDescription(request.getDescription());
 
@@ -194,7 +194,7 @@ public class ServiceNetworkAppService {
                 .build();
         serviceNetworkMapper.insert(archive);
         replaceCapabilities(archive.getId(), capabilities, operator, nowDate);
-        capabilityDictionaryService.warnMissingCapabilityCodes(capabilities);
+        capabilityConfigService.warnMissingCapabilityCodes(capabilities);
         return toMptVo(archive, orgLookup, capabilities);
     }
 
@@ -222,7 +222,7 @@ public class ServiceNetworkAppService {
         validateAuthorizationPeriod(authorizationStatus, start, end);
         List<String> capabilities = request.getCapabilityCodes() == null
                 ? loadCapabilityCodes(existing.getId())
-                : capabilityDictionaryService.validateAndNormalizeCodes(request.getCapabilityCodes());
+                : capabilityConfigService.validateAndNormalizeCodes(request.getCapabilityCodes());
         String description = request.getDescription() == null
                 ? existing.getDescription()
                 : normalizeDescription(request.getDescription());
@@ -260,7 +260,7 @@ public class ServiceNetworkAppService {
         replaceCapabilities(existing.getId(), capabilities, operator, nowDate);
         ServiceNetworkPo latest = requireActiveArchive(code);
         OrgLookupResult orgLookup = orgDealershipClient.lookupByCodes(List.of(code));
-        capabilityDictionaryService.warnMissingCapabilityCodes(capabilities);
+        capabilityConfigService.warnMissingCapabilityCodes(capabilities);
         return toMptVo(latest, orgLookup, capabilities);
     }
 
@@ -325,10 +325,10 @@ public class ServiceNetworkAppService {
     }
 
     /**
-     * 查询启用服务能力字典项（未配置/失败返回空数组）。
+     * 查询启用服务能力配置项（未配置启用项返回空数组）。
      */
     public List<ServiceNetworkCapabilityVo> listCapabilities() {
-        return capabilityDictionaryService.listEnabledCapabilities();
+        return capabilityConfigService.listEnabledCapabilities();
     }
 
     // ==================== Mobile 契约基线 ====================
@@ -390,7 +390,7 @@ public class ServiceNetworkAppService {
             throw mobileNotFound();
         }
         List<String> capabilities = loadCapabilityCodes(archive.getId());
-        capabilityDictionaryService.warnMissingCapabilityCodes(capabilities);
+        capabilityConfigService.warnMissingCapabilityCodes(capabilities);
         return toAppVo(archive, record, evaluation, capabilities);
     }
 
@@ -633,7 +633,7 @@ public class ServiceNetworkAppService {
             }
         }
         if (!allCodes.isEmpty()) {
-            capabilityDictionaryService.warnMissingCapabilityCodes(allCodes);
+            capabilityConfigService.warnMissingCapabilityCodes(allCodes);
         }
     }
 

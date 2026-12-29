@@ -255,7 +255,7 @@ class MptServiceNetworkControllerTest {
     }
 
     @Test
-    @DisplayName("能力字典：GET /capabilities 返回启用项数组；空字典返回 []")
+    @DisplayName("服务能力配置：GET /capabilities 返回启用项数组；空配置返回 []")
     void capabilitiesContract() throws Exception {
         when(appService.listCapabilities()).thenReturn(List.of(
                 ServiceNetworkCapabilityVo.builder().code("CAP_OIL").label("机油保养").sort(1).build()));

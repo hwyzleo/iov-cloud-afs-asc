@@ -8,7 +8,7 @@ spring:
     openfeign:
       client:
         config:
-          # 上游 EDD-ORG / EDD-DICT 短超时，失败由降级/fail-safe 处理
+          # 上游 EDD-ORG 短超时，失败由降级/fail-safe 处理
           default:
             connect-timeout: ${ASC_FEIGN_CONNECT_TIMEOUT:1000}
             read-timeout: ${ASC_FEIGN_READ_TIMEOUT:3000}
@@ -31,8 +31,9 @@ iov:
 
 asc:
   service-network:
-    # 服务能力字典 code（EDD-DICT；产品清单联调前未配置时接口返回 [] 且仅做结构校验）
-    capability-dictionary-code: ${ASC_CAPABILITY_DICT_CODE:afs_service_capability}
+    # 服务能力清单由 Nacos 配置项 asc.service-network.capabilities 维护，元素格式 {code,label,sort,enabled}。
+    # 未配置（null）时使用代码内置默认 10 项能力；显式配置 [] 视为空清单（capabilities 返回 []，写入仅做结构校验）；
+    # enabled=false 用于保留历史下架能力（不可写入，但展示 label 仍可解析）。支持 Nacos 动态刷新。
 
 logging:
   level:

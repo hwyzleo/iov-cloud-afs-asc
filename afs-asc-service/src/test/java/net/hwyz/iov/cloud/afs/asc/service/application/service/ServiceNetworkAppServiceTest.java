@@ -22,8 +22,7 @@ import net.hwyz.iov.cloud.afs.asc.service.infrastructure.persistence.mapper.Serv
 import net.hwyz.iov.cloud.afs.asc.service.infrastructure.persistence.mapper.ServiceNetworkMapper;
 import net.hwyz.iov.cloud.afs.asc.service.infrastructure.persistence.po.ServiceNetworkCapabilityPo;
 import net.hwyz.iov.cloud.afs.asc.service.infrastructure.persistence.po.ServiceNetworkPo;
-import net.hwyz.iov.cloud.edd.dict.api.service.DictionaryService;
-import net.hwyz.iov.cloud.edd.dict.api.vo.response.DictionaryResponse;
+import net.hwyz.iov.cloud.afs.asc.service.application.config.ServiceNetworkCapabilityProperties;
 import net.hwyz.iov.cloud.edd.org.api.vo.DealershipExService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -65,7 +64,7 @@ class ServiceNetworkAppServiceTest {
     private ServiceNetworkMapper networkMapper;
     private ServiceNetworkCapabilityMapper capabilityMapper;
     private OrgDealershipClient orgDealershipClient;
-    private DictionaryService dictionaryService;
+    private ServiceNetworkCapabilityProperties capabilityProperties;
     private ServiceNetworkAppService service;
 
     @BeforeEach
@@ -73,13 +72,13 @@ class ServiceNetworkAppServiceTest {
         networkMapper = mock(ServiceNetworkMapper.class);
         capabilityMapper = mock(ServiceNetworkCapabilityMapper.class);
         orgDealershipClient = mock(OrgDealershipClient.class);
-        dictionaryService = mock(DictionaryService.class);
-        when(dictionaryService.getDictionary(anyString())).thenReturn(null);
+        // 默认使用显式空能力清单（仅结构校验），能力校验/接口测试内按需覆盖配置
+        capabilityProperties = new ServiceNetworkCapabilityProperties();
+        capabilityProperties.setCapabilities(new ArrayList<>());
         Clock fixed = Clock.fixed(LocalDateTime.of(2026, 12, 29, 10, 0)
                 .atZone(SHANGHAI).toInstant(), ZoneOffset.UTC);
         ServiceNetworkStatusEvaluator evaluator = new ServiceNetworkStatusEvaluator(fixed);
-        CapabilityDictionaryService capabilityService =
-                new CapabilityDictionaryService(dictionaryService, "afs_service_capability");
+        CapabilityConfigService capabilityService = new CapabilityConfigService(capabilityProperties);
         service = new ServiceNetworkAppService(networkMapper, capabilityMapper, orgDealershipClient,
                 evaluator, capabilityService);
     }
@@ -298,7 +297,7 @@ class ServiceNetworkAppServiceTest {
     }
 
     @Test
-    @DisplayName("建档：能力编码结构非法/字典已配置未命中 -> CAPABILITY_CODE_INVALID(501010)；字典未配置仅结构校验放行")
+    @DisplayName("建档：能力编码结构非法/配置启用项未命中 -> CAPABILITY_CODE_INVALID(501010)；空配置仅结构校验放行")
     void createCapabilityValidation() {
         when(networkMapper.countByDealershipCodeIncludingInvalid("SHAS01")).thenReturn(0L);
         when(orgDealershipClient.lookupByCodes(List.of("SHAS01")))
@@ -311,17 +310,25 @@ class ServiceNetworkAppServiceTest {
         item.put("code", "CAP_OK");
         item.put("label", "可用能力");
         item.put("sort", 1);
-        item.put("enable", 1);
-        when(dictionaryService.getDictionary("afs_service_capability"))
-                .thenReturn(DictionaryResponse.builder().code("afs_service_capability")
-                        .name("能力").items(List.of(item)).build());
-        assertThatThrownBy(() -> service.create(createRequest(List.of("CAP_NOT_IN_DICT"))))
+        item.put("enabled", true);
+        capabilityProperties.setCapabilities(List.of(item));
+        assertThatThrownBy(() -> service.create(createRequest(List.of("CAP_NOT_IN_CONFIG"))))
                 .satisfies(e -> assertAscError(e, AscErrorCode.CAPABILITY_CODE_INVALID));
 
         stubInsertNetwork(13L);
         when(capabilityMapper.deleteByNetworkId(13L)).thenReturn(0);
         ServiceNetworkMptVo vo = service.create(createRequest(List.of("CAP_OK")));
         assertThat(vo.getCapabilityCodes()).containsExactly("CAP_OK");
+
+        // 未提供配置（null）时使用代码默认 10 项：默认编码通过、未知编码拒绝
+        capabilityProperties.setCapabilities(null);
+        assertThat(service.listCapabilities()).hasSize(10);
+        assertThatThrownBy(() -> service.create(createRequest(List.of("CAP_NOT_IN_CONFIG"))))
+                .satisfies(e -> assertAscError(e, AscErrorCode.CAPABILITY_CODE_INVALID));
+        stubInsertNetwork(14L);
+        when(capabilityMapper.deleteByNetworkId(14L)).thenReturn(0);
+        ServiceNetworkMptVo defaultVo = service.create(createRequest(List.of("MAINTENANCE")));
+        assertThat(defaultVo.getCapabilityCodes()).containsExactly("MAINTENANCE");
     }
 
     @Test
@@ -790,19 +797,22 @@ class ServiceNetworkAppServiceTest {
     }
 
     @Test
-    @DisplayName("MPT capabilities 透传字典启用项；字典未配置返回空数组")
+    @DisplayName("MPT capabilities 透传配置启用项；显式空列表返回空数组；未配置使用默认 10 项")
     void capabilitiesEndpointBasics() {
-        when(dictionaryService.getDictionary("afs_service_capability"))
-                .thenReturn(DictionaryResponse.builder().code("afs_service_capability").name("能力")
-                        .items(List.of(Map.of("code", "CAP_OIL", "label", "机油", "sort", 1, "enable", 1)))
-                        .build());
+        capabilityProperties.setCapabilities(List.of(
+                Map.of("code", "CAP_OIL", "label", "机油", "sort", 1, "enabled", true)));
         assertThat(service.listCapabilities()).extracting(v -> v.getCode()).containsExactly("CAP_OIL");
-        when(dictionaryService.getDictionary("afs_service_capability")).thenReturn(null);
+
+        capabilityProperties.setCapabilities(new ArrayList<>());
         assertThat(service.listCapabilities()).isEmpty();
+
+        capabilityProperties.setCapabilities(null);
+        assertThat(service.listCapabilities()).hasSize(10);
+        assertThat(service.listCapabilities().get(0).getCode()).isEqualTo("MAINTENANCE");
     }
 
     @Test
-    @DisplayName("常量：6 个权限点与基码/字典 code 符合 DSN")
+    @DisplayName("常量：6 个权限点、配置项键与编码正则符合 DSN")
     void constantsContract() {
         assertThat(ServiceNetworkConstants.PERM_INFO_LIST).isEqualTo("afs:serviceNetwork:info:list");
         assertThat(ServiceNetworkConstants.PERM_INFO_QUERY).isEqualTo("afs:serviceNetwork:info:query");
@@ -810,7 +820,8 @@ class ServiceNetworkAppServiceTest {
         assertThat(ServiceNetworkConstants.PERM_INFO_EDIT).isEqualTo("afs:serviceNetwork:info:edit");
         assertThat(ServiceNetworkConstants.PERM_ACCEPT_PAUSE).isEqualTo("afs:serviceNetwork:accept:pause");
         assertThat(ServiceNetworkConstants.PERM_ACCEPT_RESUME).isEqualTo("afs:serviceNetwork:accept:resume");
-        assertThat(ServiceNetworkConstants.DEFAULT_CAPABILITY_DICTIONARY_CODE).isEqualTo("afs_service_capability");
+        assertThat(ServiceNetworkConstants.CAPABILITY_CONFIG_KEY).isEqualTo("asc.service-network.capabilities");
+        assertThat(ServiceNetworkConstants.CAPABILITY_CODE_REGEX).isEqualTo("^[A-Za-z0-9_-]{1,32}$");
         assertThat(ServiceNetworkConstants.SERVICE_NAME).isEqualTo("afs-asc");
     }
 }

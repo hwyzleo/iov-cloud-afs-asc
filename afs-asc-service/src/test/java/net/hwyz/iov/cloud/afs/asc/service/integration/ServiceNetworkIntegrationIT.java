@@ -3,8 +3,7 @@ package net.hwyz.iov.cloud.afs.asc.service.integration;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.hwyz.iov.cloud.afs.asc.service.AscApplication;
-import net.hwyz.iov.cloud.edd.dict.api.service.DictionaryService;
-import net.hwyz.iov.cloud.edd.dict.api.vo.response.DictionaryResponse;
+import net.hwyz.iov.cloud.afs.asc.service.application.config.ServiceNetworkCapabilityProperties;
 import net.hwyz.iov.cloud.edd.mpt.api.RemoteLogService;
 import net.hwyz.iov.cloud.edd.org.api.service.OrgDealershipService;
 import net.hwyz.iov.cloud.edd.org.api.vo.DealershipExService;
@@ -39,7 +38,6 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 
@@ -51,7 +49,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * ASC_IT_MYSQL_PASSWORD=&lt;password&gt; mvn -o test -Dit.mysql.password=&lt;password&gt;
  * </pre>
  * 未提供 {@code it.mysql.password} 时本类整体跳过（不静默伪造通过）。
- * ORG/EDD-DICT 通过 MockBean 模拟 Feign 契约（不表述为真实跨服务 E2E）。
+ * ORG 通过 MockBean 模拟 Feign 契约（不表述为真实跨服务 E2E）；服务能力通过 Nacos 配置属性对象切换。
  */
 @EnabledIfSystemProperty(named = "it.mysql.password", matches = ".+")
 @AutoConfigureMockMvc
@@ -76,10 +74,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
                 "spring.flyway.validate-on-migrate=true",
                 "iov.web.jackson.zone-id=Asia/Shanghai",
                 "iov.mysql.mapper-validation.mode=fail",
-                "iov.mysql.time.enabled=false",
-                "asc.service-network.capability-dictionary-code=afs_service_capability"
+                "iov.mysql.time.enabled=false"
         })
-@DisplayName("AFS-ASC 服务网络集成测试（真实 MySQL/Flyway/Mapper/MockMvc + ORG/DICT Mock）")
+@DisplayName("AFS-ASC 服务网络集成测试（真实 MySQL/Flyway/Mapper/MockMvc + ORG Mock）")
 class ServiceNetworkIntegrationIT {
 
     private static final String MPT_BASE = "/api/mpt/service-network/v1";
@@ -93,10 +90,11 @@ class ServiceNetworkIntegrationIT {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private ServiceNetworkCapabilityProperties capabilityProperties;
+
     @MockBean
     private OrgDealershipService orgDealershipService;
-    @MockBean
-    private DictionaryService dictionaryService;
     @MockBean
     private RemoteLogService remoteLogService;
 
@@ -106,8 +104,9 @@ class ServiceNetworkIntegrationIT {
         SecurityContextHolder.remove();
         jdbcTemplate.update("DELETE FROM tb_service_network_capability");
         jdbcTemplate.update("DELETE FROM tb_service_network");
-        Mockito.reset(orgDealershipService, dictionaryService);
-        when(dictionaryService.getDictionary(anyString())).thenReturn(null);
+        Mockito.reset(orgDealershipService);
+        // 默认使用显式空能力清单（仅结构校验），能力配置测试内按需覆盖
+        capabilityProperties.setCapabilities(new ArrayList<>());
     }
 
     @AfterEach
@@ -165,7 +164,7 @@ class ServiceNetworkIntegrationIT {
         when(orgDealershipService.getDealershipsByCodes(anyList())).thenReturn(null);
     }
 
-    private void stubCapabilityDictionary(Map<String, String> codeToLabel) {
+    private void stubCapabilityConfig(Map<String, String> codeToLabel) {
         List<Map<String, Object>> items = new ArrayList<>();
         int sort = 1;
         for (Map.Entry<String, String> entry : codeToLabel.entrySet()) {
@@ -173,12 +172,10 @@ class ServiceNetworkIntegrationIT {
             item.put("code", entry.getKey());
             item.put("label", entry.getValue());
             item.put("sort", sort++);
-            item.put("enable", 1);
+            item.put("enabled", true);
             items.add(item);
         }
-        when(dictionaryService.getDictionary("afs_service_capability"))
-                .thenReturn(DictionaryResponse.builder()
-                        .code("afs_service_capability").name("售后服务能力").items(items).build());
+        capabilityProperties.setCapabilities(items);
     }
 
     private MvcResult perform(HttpMethod method, String path, Object body) throws Exception {
@@ -210,8 +207,7 @@ class ServiceNetworkIntegrationIT {
     }
 
     private JsonNode createExpectSuccess(String code) throws Exception {
-        stubCapabilityDictionary(Map.of());
-        when(dictionaryService.getDictionary(anyString())).thenReturn(null);
+        stubCapabilityConfig(Map.of());
         JsonNode root = adminCall(HttpMethod.POST, MPT_BASE, createBody(code));
         assertThat(root.get("code").asText()).as("create response=%s", root).isEqualTo("000000");
         return root.get("data");
@@ -427,7 +423,7 @@ class ServiceNetworkIntegrationIT {
     // ==================== 3. 校验与错误场景 ====================
 
     @Test
-    @DisplayName("建档/修改/暂停/恢复校验：ORG 故障 vs 不存在 vs 不合规/字段缺失、有效期、能力字典、rowVersion 必填")
+    @DisplayName("建档/修改/暂停/恢复校验：ORG 故障 vs 不存在 vs 不合规/字段缺失、有效期、能力配置、rowVersion 必填")
     void validationErrorScenarios() throws Exception {
         // ORG 上游故障（fallback null）-> 501005，不误报门店不存在
         stubOrgUnavailable();
@@ -466,8 +462,8 @@ class ServiceNetworkIntegrationIT {
         badPeriod.put("authorizationEndDate", "2026-12-01");
         assertThat(adminCall(HttpMethod.POST, MPT_BASE, badPeriod).get("code").asText()).isEqualTo("501006");
 
-        // 能力字典已配置：未命中启用项 -> 501010；结构非法 -> 501010
-        stubCapabilityDictionary(Map.of("CAP_OIL", "机油保养"));
+        // 能力配置已启用项：未命中启用项 -> 501010；结构非法 -> 501010
+        stubCapabilityConfig(Map.of("CAP_OIL", "机油保养"));
         Map<String, Object> notInDict = createBody("SHAS01");
         notInDict.put("capabilityCodes", List.of("CAP_TIRE"));
         assertThat(adminCall(HttpMethod.POST, MPT_BASE, notInDict).get("code").asText()).isEqualTo("501010");
@@ -475,7 +471,7 @@ class ServiceNetworkIntegrationIT {
         badStructure.put("capabilityCodes", List.of("bad code"));
         assertThat(adminCall(HttpMethod.POST, MPT_BASE, badStructure).get("code").asText()).isEqualTo("501010");
 
-        // 建档成功（字典已配置，使用已启用编码 CAP_OIL）
+        // 建档成功（能力配置已启用项，使用已启用编码 CAP_OIL）
         Map<String, Object> validCreate = createBody("SHAS01");
         validCreate.put("capabilityCodes", List.of("CAP_OIL"));
         JsonNode created = adminCall(HttpMethod.POST, MPT_BASE, validCreate);
@@ -509,16 +505,16 @@ class ServiceNetworkIntegrationIT {
                 Map.of("pauseReason", "x".repeat(256), "rowVersion", 2)).get("code").asText()).isEqualTo("501007");
     }
 
-    // ==================== 4. 能力字典接口 ====================
+    // ==================== 4. 服务能力配置接口 ====================
 
     @Test
-    @DisplayName("能力字典接口：返回启用项按 sort 排序；未配置/查询失败返回空数组且不阻断结构合法保存")
-    void capabilityDictionaryEndpoint() throws Exception {
+    @DisplayName("能力配置接口：返回启用项按 sort 排序；显式空列表返回 [] 且仅结构校验；禁用历史项不可写入")
+    void capabilityConfigEndpoint() throws Exception {
         stubOrg(eligible("SHAS01"), eligible("SHAS02"));
-        Map<String, String> orderedDict = new LinkedHashMap<>();
-        orderedDict.put("CAP_OIL", "机油保养");
-        orderedDict.put("CAP_TIRE", "轮胎服务");
-        stubCapabilityDictionary(orderedDict);
+        Map<String, String> orderedConfig = new LinkedHashMap<>();
+        orderedConfig.put("CAP_OIL", "机油保养");
+        orderedConfig.put("CAP_TIRE", "轮胎服务");
+        stubCapabilityConfig(orderedConfig);
         JsonNode caps = adminCall(HttpMethod.GET, MPT_BASE + "/capabilities", null);
         assertThat(caps.get("code").asText()).isEqualTo("000000");
         assertThat(caps.get("data")).hasSize(2);
@@ -526,8 +522,30 @@ class ServiceNetworkIntegrationIT {
         assertThat(caps.get("data").get(0).get("label").asText()).isEqualTo("机油保养");
         assertThat(caps.get("data").get(0).get("sort").asInt()).isEqualTo(1);
 
-        // 字典故障（异常）-> capabilities 返回 []，不影响新建（仅结构校验）
-        when(dictionaryService.getDictionary(anyString())).thenThrow(new RuntimeException("EDD-DICT down"));
+        // 禁用历史项：capabilities 不返回且不可写入，但历史档案展示 label 仍可解析
+        List<Map<String, Object>> withDisabled = new ArrayList<>();
+        Map<String, Object> enabledItem = new LinkedHashMap<>();
+        enabledItem.put("code", "CAP_OIL");
+        enabledItem.put("label", "机油保养");
+        enabledItem.put("sort", 1);
+        enabledItem.put("enabled", true);
+        withDisabled.add(enabledItem);
+        Map<String, Object> disabledItem = new LinkedHashMap<>();
+        disabledItem.put("code", "CAP_OLD");
+        disabledItem.put("label", "历史下架能力");
+        disabledItem.put("sort", 2);
+        disabledItem.put("enabled", false);
+        withDisabled.add(disabledItem);
+        capabilityProperties.setCapabilities(withDisabled);
+        JsonNode disabledCaps = adminCall(HttpMethod.GET, MPT_BASE + "/capabilities", null);
+        assertThat(disabledCaps.get("data")).hasSize(1);
+        assertThat(disabledCaps.get("data").get(0).get("code").asText()).isEqualTo("CAP_OIL");
+        Map<String, Object> disabledBody = createBody("SHAS02");
+        disabledBody.put("capabilityCodes", List.of("CAP_OLD"));
+        assertThat(adminCall(HttpMethod.POST, MPT_BASE, disabledBody).get("code").asText()).isEqualTo("501010");
+
+        // 显式空列表 -> capabilities 返回 []，不影响新建（仅结构校验）
+        capabilityProperties.setCapabilities(new ArrayList<>());
         JsonNode emptyCaps = adminCall(HttpMethod.GET, MPT_BASE + "/capabilities", null);
         assertThat(emptyCaps.get("code").asText()).isEqualTo("000000");
         assertThat(emptyCaps.get("data").isArray()).isTrue();
@@ -537,6 +555,13 @@ class ServiceNetworkIntegrationIT {
         JsonNode created = adminCall(HttpMethod.POST, MPT_BASE, body);
         assertThat(created.get("code").asText()).isEqualTo("000000");
         assertThat(created.get("data").get("capabilityCodes").toString()).contains("ANY_VALID_CODE");
+
+        // 配置未提供（null）-> 使用默认 10 项并按 sort 升序
+        capabilityProperties.setCapabilities(null);
+        JsonNode defaultCaps = adminCall(HttpMethod.GET, MPT_BASE + "/capabilities", null);
+        assertThat(defaultCaps.get("data")).hasSize(10);
+        assertThat(defaultCaps.get("data").get(0).get("code").asText()).isEqualTo("MAINTENANCE");
+        assertThat(defaultCaps.get("data").get(9).get("code").asText()).isEqualTo("WARRANTY_CLAIM");
     }
 
     // ==================== 5. Mobile 契约 ====================

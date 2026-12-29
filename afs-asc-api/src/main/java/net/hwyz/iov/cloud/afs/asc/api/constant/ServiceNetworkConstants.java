@@ -1,7 +1,7 @@
 package net.hwyz.iov.cloud.afs.asc.api.constant;
 
 /**
- * 服务网络模块常量（权限点、字典、格式与时区均以 AFS-ASC-DSN-CR-001 为准）。
+ * 服务网络模块常量（权限点、能力配置、格式与时区均以 AFS-ASC-DSN-CR-001 为准）。
  *
  * @author hwyz_leo
  */
@@ -21,8 +21,8 @@ public final class ServiceNetworkConstants {
     public static final String PERM_ACCEPT_PAUSE = "afs:serviceNetwork:accept:pause";
     public static final String PERM_ACCEPT_RESUME = "afs:serviceNetwork:accept:resume";
 
-    /** 服务能力字典类型（EDD-DICT 字典 code，可在配置中覆盖） */
-    public static final String DEFAULT_CAPABILITY_DICTIONARY_CODE = "afs_service_capability";
+    /** 服务能力清单配置项（Nacos 配置，元素 {code,label,sort,enabled}，支持动态刷新） */
+    public static final String CAPABILITY_CONFIG_KEY = "asc.service-network.capabilities";
 
     /** 服务能力编码结构：trim 后非空、长度 <= 32、^[A-Za-z0-9_-]{1,32}$ */
     public static final String CAPABILITY_CODE_REGEX = "^[A-Za-z0-9_-]{1,32}$";

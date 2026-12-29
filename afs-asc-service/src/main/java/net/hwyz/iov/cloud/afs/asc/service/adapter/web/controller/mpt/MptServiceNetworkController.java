@@ -115,12 +115,12 @@ public class MptServiceNetworkController extends BaseController {
     }
 
     /**
-     * 查询启用服务能力字典项（字典未配置/失败返回空数组 []）。
+     * 查询启用服务能力配置项（无启用配置项返回空数组 []）。
      */
     @RequiresPermissions(ServiceNetworkConstants.PERM_INFO_LIST)
     @GetMapping("/capabilities")
     public ApiResponse<List<ServiceNetworkCapabilityVo>> capabilities() {
-        log.info("管理后台用户[{}]查询服务能力字典项", SecurityUtils.getUsername());
+        log.info("管理后台用户[{}]查询服务能力配置项", SecurityUtils.getUsername());
         return ApiResponse.ok(serviceNetworkAppService.listCapabilities());
     }
 }
