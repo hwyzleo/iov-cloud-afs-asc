@@ -80,4 +80,7 @@ public class ServiceNetworkAppVo {
 
     /** 对外可见（派生，移动端返回项恒为 true） */
     private Boolean effectiveVisible;
+
+    /** 距请求位置的 WGS84 椭球距离（取整米；无定位请求为 null） */
+    private Long distanceMeters;
 }

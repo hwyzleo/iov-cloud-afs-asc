@@ -9,6 +9,7 @@ import net.hwyz.iov.cloud.framework.web.controller.BaseController;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -30,12 +31,18 @@ public class MobileServiceNetworkController extends BaseController {
     private final ServiceNetworkAppService serviceNetworkAppService;
 
     /**
-     * 查询当前可见售后网点列表（effectiveVisible=true）。
+     * 查询当前可见售后网点列表（effectiveVisible=true；可选按定位与半径筛选附近网点）。
+     * <p>
+     * lng/lat/radiusMeters 均可选；无定位参数保持既有行为（distanceMeters=null）；
+     * 参数非法返回业务异常 501011（HTTP 200 + ApiResponse code=501011，无 data）。
      */
     @GetMapping("/list")
-    public ApiResponse<List<ServiceNetworkAppVo>> list() {
-        log.info("移动端查询可见服务网点列表");
-        return ApiResponse.ok(serviceNetworkAppService.listVisibleForMobile());
+    public ApiResponse<List<ServiceNetworkAppVo>> list(
+            @RequestParam(value = "lng", required = false) String lng,
+            @RequestParam(value = "lat", required = false) String lat,
+            @RequestParam(value = "radiusMeters", required = false) String radiusMeters) {
+        log.info("移动端查询可见服务网点列表，定位查询={}", lng != null || lat != null || radiusMeters != null);
+        return ApiResponse.ok(serviceNetworkAppService.listVisibleForMobile(lng, lat, radiusMeters));
     }
 
     /**

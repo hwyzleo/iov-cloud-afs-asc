@@ -20,6 +20,8 @@ import net.hwyz.iov.cloud.afs.asc.api.vo.ServiceNetworkStatusExService;
 import net.hwyz.iov.cloud.afs.asc.api.vo.ServiceNetworkUpdateVo;
 import net.hwyz.iov.cloud.afs.asc.service.application.dto.result.OrgLookupResult;
 import net.hwyz.iov.cloud.afs.asc.service.application.dto.result.ServiceNetworkEvaluation;
+import net.hwyz.iov.cloud.afs.asc.service.domain.model.MobileNearbyQuery;
+import net.hwyz.iov.cloud.afs.asc.service.domain.service.GeoDistanceCalculator;
 import net.hwyz.iov.cloud.afs.asc.service.domain.service.ServiceNetworkAcceptStateMachine;
 import net.hwyz.iov.cloud.afs.asc.service.infrastructure.client.OrgDealershipClient;
 import net.hwyz.iov.cloud.afs.asc.service.infrastructure.persistence.mapper.ServiceNetworkCapabilityMapper;
@@ -41,6 +43,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -334,9 +337,24 @@ public class ServiceNetworkAppService {
     // ==================== Mobile 契约基线 ====================
 
     /**
-     * 移动端可见网点列表：仅 effectiveVisible=true；ORG 整体故障返回明确上游不可用（不伪装空列表）。
+     * 移动端可见网点列表（无定位兼容重载，等价 lng/lat/radiusMeters 全空）：
+     * 仅 effectiveVisible=true，保持既有排序与字段，distanceMeters=null；
+     * ORG 整体故障返回明确上游不可用（不伪装空列表）。
      */
     public List<ServiceNetworkAppVo> listVisibleForMobile() {
+        return listVisibleForMobile(null, null, null);
+    }
+
+    /**
+     * 移动端可见网点列表（AFS-ASC-DSN-CR-002 §3）：
+     * 无可选定位参数时走既有全量行为（distanceMeters=null）；
+     * 带合法 lng/lat（及可选 radiusMeters）时在 effectiveVisible 候选上按 WGS84 椭球测距，
+     * 仅返回坐标合法可算且 distanceMeters <= radiusMeters 的网点，
+     * 按 distanceMeters 升序、同距 dealershipCode 升序稳定排序。
+     * 个别门店坐标缺失/非法仅记录 WARN 并排除，不使整单失败；ORG 上游不可用仍 501005。
+     */
+    public List<ServiceNetworkAppVo> listVisibleForMobile(String lng, String lat, String radiusMeters) {
+        MobileNearbyQuery query = MobileNearbyQuery.parse(lng, lat, radiusMeters);
         LambdaQueryWrapper<ServiceNetworkPo> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(ServiceNetworkPo::getDisplayStatus, DisplayStatus.SHOW.name())
                 .eq(ServiceNetworkPo::getAuthorizationStatus, AuthorizationStatus.AUTHORIZED.name())
@@ -348,7 +366,8 @@ public class ServiceNetworkAppService {
         List<String> codes = archives.stream().map(ServiceNetworkPo::getDealershipCode).toList();
         OrgLookupResult orgLookup = orgDealershipClient.lookupByCodes(codes);
         if (!orgLookup.isAvailable()) {
-            log.warn("移动端服务网络列表查询 EDD-ORG 上游不可用，拒绝以空列表伪装无网点");
+            log.warn("移动端服务网络列表查询 EDD-ORG 上游不可用，拒绝以空列表伪装无网点（定位查询={}）",
+                    query.hasLocation());
             throw new AscException(AscErrorCode.DEALERSHIP_BASE_UNAVAILABLE,
                     "门店基础资料服务暂不可用，请稍后重试");
         }
@@ -364,8 +383,31 @@ public class ServiceNetworkAppService {
             if (record == null) {
                 continue;
             }
-            result.add(toAppVo(archive, record, evaluation,
-                    capabilityMap.getOrDefault(archive.getId(), Collections.emptyList())));
+            List<String> capabilities = capabilityMap.getOrDefault(archive.getId(), Collections.emptyList());
+            if (!query.hasLocation()) {
+                result.add(toAppVo(archive, record, evaluation, capabilities, null));
+                continue;
+            }
+            GeoDistanceCalculator.DistanceCalculation calculation = GeoDistanceCalculator.calculateDistanceMeters(
+                    query.getLongitude().doubleValue(), query.getLatitude().doubleValue(),
+                    record.getLon(), record.getLat());
+            if (!calculation.isComputable()) {
+                log.warn("移动端附近网点查询排除坐标不可计算门店，门店代码[{}]，原因[{}]",
+                        archive.getDealershipCode(), calculation.getFailureReason());
+                continue;
+            }
+            long distanceMeters = calculation.getDistanceMeters();
+            if (distanceMeters > query.getRadiusMeters()) {
+                continue;
+            }
+            result.add(toAppVo(archive, record, evaluation, capabilities, distanceMeters));
+        }
+        if (query.hasLocation()) {
+            result.sort(Comparator
+                    .comparing(ServiceNetworkAppVo::getDistanceMeters,
+                            Comparator.nullsLast(Comparator.naturalOrder()))
+                    .thenComparing(ServiceNetworkAppVo::getDealershipCode,
+                            Comparator.nullsLast(Comparator.naturalOrder())));
         }
         return result;
     }
@@ -391,7 +433,7 @@ public class ServiceNetworkAppService {
         }
         List<String> capabilities = loadCapabilityCodes(archive.getId());
         capabilityConfigService.warnMissingCapabilityCodes(capabilities);
-        return toAppVo(archive, record, evaluation, capabilities);
+        return toAppVo(archive, record, evaluation, capabilities, null);
     }
 
     // ==================== 内部 Feign 只读状态契约 ====================
@@ -482,7 +524,8 @@ public class ServiceNetworkAppService {
     }
 
     private ServiceNetworkAppVo toAppVo(ServiceNetworkPo archive, DealershipExService record,
-                                        ServiceNetworkEvaluation evaluation, List<String> capabilities) {
+                                        ServiceNetworkEvaluation evaluation, List<String> capabilities,
+                                        Long distanceMeters) {
         return ServiceNetworkAppVo.builder()
                 .dealershipCode(archive.getDealershipCode())
                 .name(record.getName())
@@ -504,6 +547,7 @@ public class ServiceNetworkAppService {
                 .canAcceptOrder(evaluation.isCanAcceptOrder())
                 .canInitiateBooking(evaluation.isCanInitiateBooking())
                 .effectiveVisible(evaluation.isEffectiveVisible())
+                .distanceMeters(distanceMeters)
                 .build();
     }
 

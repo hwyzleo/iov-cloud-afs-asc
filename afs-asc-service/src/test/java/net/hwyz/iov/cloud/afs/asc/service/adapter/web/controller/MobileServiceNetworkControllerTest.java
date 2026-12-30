@@ -23,12 +23,14 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * AFS-ASC-DSN-CR-001 §6.2：Mobile 契约基线测试（仅可见网点、不返回暂停原因、不可见统一 NOT_FOUND）。
+ * AFS-ASC-DSN-CR-001 §6.2 / AFS-ASC-DSN-CR-002 §3：Mobile 契约测试
+ * （仅可见网点、不返回暂停原因、不可见统一 NOT_FOUND、附近查询参数绑定与 501011 语义）。
  */
 class MobileServiceNetworkControllerTest {
 
@@ -46,6 +48,10 @@ class MobileServiceNetworkControllerTest {
     }
 
     private ServiceNetworkAppVo appVo(String code) {
+        return appVo(code, null);
+    }
+
+    private ServiceNetworkAppVo appVo(String code, Long distanceMeters) {
         return ServiceNetworkAppVo.builder()
                 .dealershipCode(code)
                 .name("上海售后中心")
@@ -65,6 +71,7 @@ class MobileServiceNetworkControllerTest {
                 .canAcceptOrder(true)
                 .canInitiateBooking(true)
                 .effectiveVisible(true)
+                .distanceMeters(distanceMeters)
                 .build();
     }
 
@@ -76,9 +83,9 @@ class MobileServiceNetworkControllerTest {
     }
 
     @Test
-    @DisplayName("GET /list 返回 ApiResponse<List<ServiceNetworkAppVo>>，含状态/派生字段且不含暂停原因")
+    @DisplayName("GET /list 无定位返回 ApiResponse<List<ServiceNetworkAppVo>>，distanceMeters 字段存在且为 null")
     void listContract() throws Exception {
-        when(appService.listVisibleForMobile()).thenReturn(List.of(appVo("SHAS01")));
+        when(appService.listVisibleForMobile(null, null, null)).thenReturn(List.of(appVo("SHAS01")));
         String body = mockMvc.perform(get("/api/mobile/service-network/v1/list"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         JsonNode root = objectMapper.readTree(body);
@@ -91,14 +98,62 @@ class MobileServiceNetworkControllerTest {
         assertThat(item.get("acceptStatus").asText()).isEqualTo("ACCEPTING");
         assertThat(item.get("canAcceptOrder").asBoolean()).isTrue();
         assertThat(item.get("canInitiateBooking").asBoolean()).isTrue();
+        assertThat(item.has("distanceMeters")).isTrue();
+        assertThat(item.get("distanceMeters").isNull()).isTrue();
         assertThat(item.has("pauseReason")).isFalse();
         assertThat(item.has("pauseStartTime")).isFalse();
+        verify(appService).listVisibleForMobile(null, null, null);
     }
 
     @Test
-    @DisplayName("GET /list ORG 整体故障返回明确业务错误 501005，不返回空数组伪装无网点")
+    @DisplayName("GET /list 可选 lng/lat/radiusMeters 绑定并转发，带定位返回整数米 distanceMeters")
+    void listNearbyForwardsParamsAndDistance() throws Exception {
+        when(appService.listVisibleForMobile("121.473962", "31.234567", "5000"))
+                .thenReturn(List.of(appVo("SHAS01", 953L)));
+        String body = mockMvc.perform(get("/api/mobile/service-network/v1/list")
+                        .param("lng", "121.473962")
+                        .param("lat", "31.234567")
+                        .param("radiusMeters", "5000"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        JsonNode root = objectMapper.readTree(body);
+        assertThat(root.get("code").asText()).isEqualTo("000000");
+        JsonNode item = root.get("data").get(0);
+        assertThat(item.has("distanceMeters")).isTrue();
+        assertThat(item.get("distanceMeters").isIntegralNumber()).isTrue();
+        assertThat(item.get("distanceMeters").asLong()).isEqualTo(953L);
+        verify(appService).listVisibleForMobile("121.473962", "31.234567", "5000");
+    }
+
+    @Test
+    @DisplayName("GET /list 空参数原样转发（全空由服务层等价无定位）")
+    void listBlankParamsForwarded() throws Exception {
+        when(appService.listVisibleForMobile("", "", "")).thenReturn(List.of());
+        String body = mockMvc.perform(get("/api/mobile/service-network/v1/list")
+                        .param("lng", "").param("lat", "").param("radiusMeters", ""))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(objectMapper.readTree(body).get("code").asText()).isEqualTo("000000");
+        verify(appService).listVisibleForMobile("", "", "");
+    }
+
+    @Test
+    @DisplayName("GET /list 参数非法 -> HTTP 200 + ApiResponse code=501011 + message 说明参数 + 无 data")
+    void listInvalidQueryParamReturns501011Http200() throws Exception {
+        when(appService.listVisibleForMobile("121.473962", null, null))
+                .thenThrow(new AscException(AscErrorCode.SERVICE_NETWORK_INVALID_QUERY_PARAM,
+                        "lng 与 lat 必须成对提供且均不能为空"));
+        String body = mockMvc.perform(get("/api/mobile/service-network/v1/list")
+                        .param("lng", "121.473962"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        JsonNode root = objectMapper.readTree(body);
+        assertThat(root.get("code").asText()).isEqualTo("501011");
+        assertThat(root.get("message").asText()).contains("lng", "lat");
+        assertThat(root.has("data")).isFalse();
+    }
+
+    @Test
+    @DisplayName("GET /list ORG 整体故障返回明确业务错误 501005（HTTP 200 + code），不返回空数组伪装无网点")
     void listOrgUnavailable() throws Exception {
-        when(appService.listVisibleForMobile()).thenThrow(
+        when(appService.listVisibleForMobile(null, null, null)).thenThrow(
                 new AscException(AscErrorCode.DEALERSHIP_BASE_UNAVAILABLE));
         String body = mockMvc.perform(get("/api/mobile/service-network/v1/list"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);

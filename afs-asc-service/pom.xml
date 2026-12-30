@@ -26,6 +26,13 @@
             <version>${asc.version}</version>
         </dependency>
 
+        <!-- WGS84 椭球测距（与 EDD-ORG 既有 GeodeticCalculator 口径一致） -->
+        <dependency>
+            <groupId>org.gavaghan</groupId>
+            <artifactId>geodesy</artifactId>
+            <version>1.1.3</version>
+        </dependency>
+
         <!-- 上游依赖：EDD-ORG 扩展门店基础资料契约（EDD-ORG-DSN-CR-005） -->
         <dependency>
             <groupId>net.hwyz.iov.cloud.edd</groupId>

@@ -34,7 +34,9 @@ public enum AscErrorCode implements ErrorCode {
     /** 乐观锁版本冲突 */
     ROW_VERSION_CONFLICT("501009", "数据版本冲突，请刷新后重试"),
     /** 服务能力编码非法（结构非法或不在启用能力配置项内） */
-    CAPABILITY_CODE_INVALID("501010", "服务能力编码非法");
+    CAPABILITY_CODE_INVALID("501010", "服务能力编码非法"),
+    /** 移动端附近查询参数非法（lng/lat 未成对/空串/非十进制/越界，radiusMeters 非整数/越界/空串或缺少合法 lng/lat） */
+    SERVICE_NETWORK_INVALID_QUERY_PARAM("501011", "移动端附近网点查询参数非法");
 
     private final String code;
     private final String message;

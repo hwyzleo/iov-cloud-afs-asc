@@ -1,5 +1,6 @@
 package net.hwyz.iov.cloud.afs.asc.service.api;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import net.hwyz.iov.cloud.afs.asc.api.enums.AcceptStatus;
 import net.hwyz.iov.cloud.afs.asc.api.enums.AuthorizationStatus;
 import net.hwyz.iov.cloud.afs.asc.api.enums.DisplayLabel;
@@ -64,7 +65,7 @@ class ServiceNetworkApiContractTest {
     }
 
     @Test
-    @DisplayName("错误码分配：基码 501000，§8.3 十个错误标识依次 501001~501010")
+    @DisplayName("错误码分配：基码 501000，既有 501001~501010 + 附近查询参数非法 501011")
     void errorCodeAllocation() {
         Map<String, String> expected = Map.ofEntries(
                 Map.entry("SERVICE_NETWORK_BASE", "501000"),
@@ -77,7 +78,8 @@ class ServiceNetworkApiContractTest {
                 Map.entry("PAUSE_REASON_REQUIRED", "501007"),
                 Map.entry("ACCEPT_STATUS_TRANSITION_INVALID", "501008"),
                 Map.entry("ROW_VERSION_CONFLICT", "501009"),
-                Map.entry("CAPABILITY_CODE_INVALID", "501010"));
+                Map.entry("CAPABILITY_CODE_INVALID", "501010"),
+                Map.entry("SERVICE_NETWORK_INVALID_QUERY_PARAM", "501011"));
         assertThat(AscErrorCode.values()).hasSize(expected.size());
         for (AscErrorCode code : AscErrorCode.values()) {
             assertThat(code.getCode()).isEqualTo(expected.get(code.name()));
@@ -105,8 +107,34 @@ class ServiceNetworkApiContractTest {
         assertThat(fieldNames(ServiceNetworkAppVo.class))
                 .contains("dealershipCode", "name", "address", "lon", "lat", "provinceCode", "cityCode",
                         "countyCode", "businessHours", "serviceType", "capabilityCodes", "displayLabel",
-                        "acceptStatus", "canAcceptOrder", "canInitiateBooking", "effectiveVisible")
+                        "acceptStatus", "canAcceptOrder", "canInitiateBooking", "effectiveVisible",
+                        "distanceMeters")
                 .doesNotContain("pauseReason", "pauseStartTime", "rowValid");
+        try {
+            assertThat(ServiceNetworkAppVo.class.getDeclaredField("distanceMeters").getType())
+                    .isEqualTo(Long.class);
+        } catch (NoSuchFieldException e) {
+            throw new AssertionError("ServiceNetworkAppVo.distanceMeters 字段缺失", e);
+        }
+    }
+
+    @Test
+    @DisplayName("ServiceNetworkAppVo distanceMeters：无定位 null 字段存在不隐藏；带定位为整数米 Long")
+    void appVoDistanceMetersJsonContract() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        ServiceNetworkAppVo noLocation = ServiceNetworkAppVo.builder()
+                .dealershipCode("SHAS01")
+                .displayLabel(DisplayLabel.OPEN)
+                .effectiveVisible(true)
+                .build();
+        String noLocationJson = objectMapper.writeValueAsString(noLocation);
+        assertThat(noLocationJson).contains("\"distanceMeters\":null");
+
+        ServiceNetworkAppVo nearby = ServiceNetworkAppVo.builder()
+                .dealershipCode("SHAS01")
+                .distanceMeters(953L)
+                .build();
+        assertThat(objectMapper.writeValueAsString(nearby)).contains("\"distanceMeters\":953");
     }
 
     @Test

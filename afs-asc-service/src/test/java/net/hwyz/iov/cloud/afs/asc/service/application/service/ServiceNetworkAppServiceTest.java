@@ -106,6 +106,29 @@ class ServiceNetworkAppServiceTest {
         return record(code, "1", true, "S,D,A", "09:00-18:00");
     }
 
+    private DealershipExService recordAt(String code, String lon, String lat) {
+        return recordAt(code, "1", true, "S,D,A", "09:00-18:00", lon, lat);
+    }
+
+    private DealershipExService recordAt(String code, String state, boolean enable, String serviceType,
+                                         String businessHours, String lon, String lat) {
+        return DealershipExService.builder()
+                .code(code)
+                .name("门店" + code)
+                .shortName("简称" + code)
+                .state(state)
+                .enable(enable)
+                .serviceType(serviceType)
+                .businessHours(businessHours)
+                .address("上海市浦东新区某路1号")
+                .lon(lon)
+                .lat(lat)
+                .provinceCode("310000")
+                .cityCode("310100")
+                .countyCode("310105")
+                .build();
+    }
+
     private OrgLookupResult orgSuccess(DealershipExService... records) {
         Map<String, DealershipExService> map = new LinkedHashMap<>();
         for (DealershipExService r : records) {
@@ -672,17 +695,156 @@ class ServiceNetworkAppServiceTest {
         assertThat(second.getCanInitiateBooking()).isFalse();
         ServiceNetworkAppVo third = result.get(2);
         assertThat(third.getDisplayLabel()).isEqualTo(DisplayLabel.UNKNOWN);
+        assertThat(result).allSatisfy(vo -> assertThat(vo.getDistanceMeters()).isNull());
         // 移动端 VO 不包含暂停原因等后台内部字段
         assertThat(ServiceNetworkAppVo.class.getDeclaredFields())
                 .extracting(java.lang.reflect.Field::getName).doesNotContain("pauseReason", "pauseStartTime");
     }
 
     @Test
-    @DisplayName("Mobile 列表：ORG 整体故障返回 DEALERSHIP_BASE_UNAVAILABLE(501005)，不得空列表伪装无网点")
+    @DisplayName("Mobile 无定位兼容：不触发半径过滤/重排，按既有查询顺序返回全部可见且 distanceMeters=null")
+    void mobileNoLocationKeepsLegacyOrderAndNullDistance() {
+        ServiceNetworkPo firstByLegacyQuery = poBuilder("SHAS03").id(3L).build();
+        ServiceNetworkPo secondByLegacyQuery = poBuilder("SHAS01").id(1L).build();
+        when(networkMapper.selectList(any())).thenReturn(List.of(firstByLegacyQuery, secondByLegacyQuery));
+        when(orgDealershipClient.lookupByCodes(anyCollection()))
+                .thenReturn(orgSuccess(validRecord("SHAS03"), validRecord("SHAS01")));
+        when(capabilityMapper.selectActiveByNetworkIds(anyCollection())).thenReturn(List.of());
+
+        List<ServiceNetworkAppVo> noArg = service.listVisibleForMobile();
+        List<ServiceNetworkAppVo> blankArgs = service.listVisibleForMobile("", "  ", null);
+
+        for (List<ServiceNetworkAppVo> result : List.of(noArg, blankArgs)) {
+            assertThat(result).extracting(ServiceNetworkAppVo::getDealershipCode)
+                    .containsExactly("SHAS03", "SHAS01");
+            assertThat(result).allSatisfy(vo -> {
+                assertThat(vo.getEffectiveVisible()).isTrue();
+                assertThat(vo.getDistanceMeters()).isNull();
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("Mobile 附近查询参数矩阵非法 -> 501011，不访问数据库与 ORG")
+    void mobileNearbyInvalidParamsRejectedBeforeQuery() {
+        String[][] invalidCases = new String[][]{
+                {"121.473962", null, null},
+                {null, "31.234567", null},
+                {"121.473962", "", null},
+                {"", "31.234567", null},
+                {"abc", "31.234567", null},
+                {"121.473962", "not-a-number", null},
+                {"NaN", "31.234567", null},
+                {"Infinity", "31.234567", null},
+                {"1e2", "31.234567", null},
+                {"180.0001", "31.234567", null},
+                {"-180.0001", "31.234567", null},
+                {"121.473962", "90.0001", null},
+                {"121.473962", "-90.0001", null},
+                {"121.473962", "31.234567", "99"},
+                {"121.473962", "31.234567", "50001"},
+                {"121.473962", "31.234567", "5000.0"},
+                {"121.473962", "31.234567", "-5000"},
+                {"121.473962", "31.234567", "abc"},
+                {"121.473962", "31.234567", ""},
+                {"121.473962", "31.234567", "  "},
+                {null, null, "5000"},
+                {"", "", "5000"},
+                {"121.473962", null, "5000"},
+                {"121.473962", "31.234567", "99999999999999999999"}
+        };
+        for (String[] args : invalidCases) {
+            assertThatThrownBy(() -> service.listVisibleForMobile(args[0], args[1], args[2]))
+                    .satisfies(e -> assertAscError(e, AscErrorCode.SERVICE_NETWORK_INVALID_QUERY_PARAM));
+        }
+        verifyNoInteractions(networkMapper, orgDealershipClient);
+    }
+
+    @Test
+    @DisplayName("Mobile 带定位：过滤半径/坐标缺失非法排除、WGS84 取整米、distance ASC + dealershipCode ASC、PAUSED/UNAVAILABLE 保留派生字段")
+    void mobileNearbyFilterSortDistanceAndKeepPausedUnavailable() {
+        ServiceNetworkPo p0 = poBuilder("EQ00").id(1L).acceptStatus("ACCEPTING").build();
+        ServiceNetworkPo p1 = poBuilder("EQ05").id(2L).acceptStatus("ACCEPTING").build();
+        ServiceNetworkPo p2 = poBuilder("EQ06").id(3L).acceptStatus("ACCEPTING").build();
+        ServiceNetworkPo p3 = poBuilder("EQ07P").id(4L).acceptStatus("PAUSED").build();
+        ServiceNetworkPo p4 = poBuilder("EQ08U").id(5L).acceptStatus("UNAVAILABLE").build();
+        ServiceNetworkPo p5 = poBuilder("EQ10").id(6L).acceptStatus("ACCEPTING").build();
+        ServiceNetworkPo far = poBuilder("FAR1").id(7L).acceptStatus("ACCEPTING").build();
+        ServiceNetworkPo noLon = poBuilder("NOLON").id(8L).acceptStatus("ACCEPTING").build();
+        ServiceNetworkPo badLon = poBuilder("BADLON").id(9L).acceptStatus("ACCEPTING").build();
+        ServiceNetworkPo outOfRange = poBuilder("OOR01").id(10L).acceptStatus("ACCEPTING").build();
+        List<ServiceNetworkPo> archives = List.of(
+                far, badLon, p5, p0, p4, p2, noLon, p1, outOfRange, p3);
+        when(networkMapper.selectList(any())).thenReturn(archives);
+        when(orgDealershipClient.lookupByCodes(anyCollection())).thenReturn(orgSuccess(
+                recordAt("EQ00", "121.473962", "31.234567"),
+                recordAt("EQ05", "121.478962", "31.234567"),
+                recordAt("EQ06", "121.468962", "31.234567"),
+                recordAt("EQ07P", "121.480962", "31.234567"),
+                recordAt("EQ08U", "121.466962", "31.234567"),
+                recordAt("EQ10", "121.483962", "31.234567"),
+                recordAt("FAR1", "121.573962", "31.234567"),
+                recordAt("NOLON", null, "31.234567"),
+                recordAt("BADLON", "abc", "31.234567"),
+                recordAt("OOR01", "181", "31.234567")));
+        when(capabilityMapper.selectActiveByNetworkIds(anyCollection())).thenReturn(List.of());
+
+        List<ServiceNetworkAppVo> result = service.listVisibleForMobile("121.473962", "31.234567", null);
+
+        assertThat(result).extracting(ServiceNetworkAppVo::getDealershipCode)
+                .containsExactly("EQ00", "EQ05", "EQ06", "EQ07P", "EQ08U", "EQ10");
+        assertThat(result).extracting(ServiceNetworkAppVo::getDistanceMeters)
+                .containsExactly(0L, 476L, 476L, 667L, 667L, 953L);
+        assertThat(result).allSatisfy(vo -> {
+            assertThat(vo.getEffectiveVisible()).isTrue();
+            assertThat(vo.getDistanceMeters()).isNotNull();
+            assertThat(vo.getDistanceMeters()).isLessThanOrEqualTo(5000L);
+        });
+        ServiceNetworkAppVo paused = result.get(3);
+        assertThat(paused.getAcceptStatus()).isEqualTo(AcceptStatus.PAUSED);
+        assertThat(paused.getDisplayLabel()).isEqualTo(DisplayLabel.PAUSED);
+        assertThat(paused.getCanAcceptOrder()).isFalse();
+        assertThat(paused.getCanInitiateBooking()).isFalse();
+        ServiceNetworkAppVo unavailable = result.get(4);
+        assertThat(unavailable.getAcceptStatus()).isEqualTo(AcceptStatus.UNAVAILABLE);
+        assertThat(unavailable.getDisplayLabel()).isEqualTo(DisplayLabel.PAUSED);
+        assertThat(unavailable.getCanAcceptOrder()).isFalse();
+        assertThat(unavailable.getCanInitiateBooking()).isFalse();
+        ServiceNetworkAppVo accepting = result.get(0);
+        assertThat(accepting.getDisplayLabel()).isEqualTo(DisplayLabel.OPEN);
+        assertThat(accepting.getCanAcceptOrder()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Mobile 带定位半径边界：distanceMeters <= radiusMeters 含等号；半径内无结果返回空列表")
+    void mobileNearbyRadiusInclusiveAndEmptyResult() {
+        ServiceNetworkPo archive = poBuilder("BND01").id(1L).build();
+        when(networkMapper.selectList(any())).thenReturn(List.of(archive));
+        when(orgDealershipClient.lookupByCodes(anyCollection()))
+                .thenReturn(orgSuccess(recordAt("BND01", "121.483962", "31.234567")));
+        when(capabilityMapper.selectActiveByNetworkIds(anyCollection())).thenReturn(List.of());
+
+        List<ServiceNetworkAppVo> exact = service.listVisibleForMobile("121.473962", "31.234567", "953");
+        assertThat(exact).hasSize(1);
+        assertThat(exact.get(0).getDistanceMeters()).isEqualTo(953L);
+
+        List<ServiceNetworkAppVo> smaller = service.listVisibleForMobile("121.473962", "31.234567", "952");
+        assertThat(smaller).isEmpty();
+
+        List<ServiceNetworkAppVo> noStoreInRadius = service.listVisibleForMobile("121.473962", "31.234567", "100");
+        assertThat(noStoreInRadius).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Mobile 列表：ORG 整体故障返回 DEALERSHIP_BASE_UNAVAILABLE(501005)，无定位与带定位均不得空列表伪装")
     void mobileListOrgUnavailable() {
         when(networkMapper.selectList(any())).thenReturn(List.of(poBuilder("SHAS01").id(1L).build()));
         when(orgDealershipClient.lookupByCodes(anyCollection())).thenReturn(OrgLookupResult.unavailable());
         assertThatThrownBy(() -> service.listVisibleForMobile())
+                .satisfies(e -> assertAscError(e, AscErrorCode.DEALERSHIP_BASE_UNAVAILABLE));
+        assertThatThrownBy(() -> service.listVisibleForMobile("121.473962", "31.234567", "5000"))
+                .satisfies(e -> assertAscError(e, AscErrorCode.DEALERSHIP_BASE_UNAVAILABLE));
+        assertThatThrownBy(() -> service.listVisibleForMobile("", "", ""))
                 .satisfies(e -> assertAscError(e, AscErrorCode.DEALERSHIP_BASE_UNAVAILABLE));
     }
 

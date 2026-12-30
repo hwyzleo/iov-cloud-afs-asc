@@ -139,6 +139,24 @@ class ServiceNetworkIntegrationIT {
         return record(code, "1", true, "S,D,A", "00:00-23:59");
     }
 
+    private DealershipExService eligibleAt(String code, String lon, String lat) {
+        return DealershipExService.builder()
+                .code(code)
+                .name("门店" + code)
+                .shortName("简称" + code)
+                .state("1")
+                .enable(true)
+                .serviceType("S,D,A")
+                .businessHours("00:00-23:59")
+                .address("上海市浦东新区某路1号")
+                .lon(lon)
+                .lat(lat)
+                .provinceCode("310000")
+                .cityCode("310100")
+                .countyCode("310105")
+                .build();
+    }
+
     /**
      * 模拟 ORG batch 成功契约：仅返回传入码中存在于 records 的记录（缺失=不存在/无效）。
      */
@@ -598,6 +616,8 @@ class ServiceNetworkIntegrationIT {
         assertThat(item.get("displayLabel").asText()).isEqualTo("OPEN");
         assertThat(item.get("canAcceptOrder").asBoolean()).isTrue();
         assertThat(item.get("canInitiateBooking").asBoolean()).isTrue();
+        assertThat(item.has("distanceMeters")).isTrue();
+        assertThat(item.get("distanceMeters").isNull()).isTrue();
         assertThat(item.has("pauseReason")).isFalse();
 
         // 详情：可见成功；隐藏/不存在/ORG 缺失统一 501001
@@ -618,6 +638,94 @@ class ServiceNetworkIntegrationIT {
         assertThat(listDown.has("data")).isFalse();
         assertThat(adminCall(HttpMethod.GET, MOBILE_BASE + "/SHAS01", null).get("code").asText())
                 .isEqualTo("501001");
+    }
+
+    @Test
+    @DisplayName("Mobile 附近查询：WGS84 取整米/半径排序/等号边界/坐标缺失排除/501011 HTTP200/ORG 故障 501005/半径内空列表")
+    void mobileNearbyQueryEndToEnd() throws Exception {
+        stubOrg(
+                eligibleAt("SHAS01", "121.473962", "31.234567"),
+                eligibleAt("SHAS02", "121.483962", "31.234567"),
+                eligibleAt("SHAS03", "121.478962", "31.234567"),
+                eligibleAt("SHAS04", "121.573962", "31.234567"),
+                eligibleAt("SHAS05", null, "31.234567"));
+        for (String code : List.of("SHAS01", "SHAS02", "SHAS03", "SHAS04", "SHAS05")) {
+            createExpectSuccess(code);
+            resumeExpectSuccess(code, 1);
+        }
+
+        JsonNode nearby = adminCall(HttpMethod.GET,
+                MOBILE_BASE + "/list?lng=121.473962&lat=31.234567&radiusMeters=5000", null);
+        assertThat(nearby.get("code").asText()).isEqualTo("000000");
+        assertThat(nearby.get("data")).hasSize(3);
+        assertThat(nearby.get("data").get(0).get("dealershipCode").asText()).isEqualTo("SHAS01");
+        assertThat(nearby.get("data").get(0).get("distanceMeters").asLong()).isZero();
+        assertThat(nearby.get("data").get(1).get("dealershipCode").asText()).isEqualTo("SHAS03");
+        assertThat(nearby.get("data").get(1).get("distanceMeters").asLong()).isEqualTo(476L);
+        assertThat(nearby.get("data").get(2).get("dealershipCode").asText()).isEqualTo("SHAS02");
+        assertThat(nearby.get("data").get(2).get("distanceMeters").asLong()).isEqualTo(953L);
+        // 坐标缺失的 SHAS05 与超半径的 SHAS04 被排除，整单仍成功
+        for (JsonNode item : nearby.get("data")) {
+            assertThat(item.get("dealershipCode").asText()).isNotIn("SHAS04", "SHAS05");
+            assertThat(item.get("distanceMeters").isNumber()).isTrue();
+        }
+
+        // 半径等号边界：476 包含 SHAS03；distance ASC 排序
+        JsonNode boundary = adminCall(HttpMethod.GET,
+                MOBILE_BASE + "/list?lng=121.473962&lat=31.234567&radiusMeters=476", null);
+        assertThat(boundary.get("code").asText()).isEqualTo("000000");
+        assertThat(boundary.get("data")).hasSize(2);
+        assertThat(boundary.get("data").get(0).get("dealershipCode").asText()).isEqualTo("SHAS01");
+        assertThat(boundary.get("data").get(1).get("dealershipCode").asText()).isEqualTo("SHAS03");
+        assertThat(boundary.get("data").get(1).get("distanceMeters").asLong()).isEqualTo(476L);
+
+        // 缺省 radiusMeters=5000 时同样生效
+        JsonNode defaultRadius = adminCall(HttpMethod.GET,
+                MOBILE_BASE + "/list?lng=121.473962&lat=31.234567", null);
+        assertThat(defaultRadius.get("code").asText()).isEqualTo("000000");
+        assertThat(defaultRadius.get("data")).hasSize(3);
+
+        // 半径内无符合门店 -> 真实空列表 []
+        JsonNode empty = adminCall(HttpMethod.GET,
+                MOBILE_BASE + "/list?lng=0&lat=0&radiusMeters=100", null);
+        assertThat(empty.get("code").asText()).isEqualTo("000000");
+        assertThat(empty.get("data").isArray()).isTrue();
+        assertThat(empty.get("data")).isEmpty();
+
+        // 参数非法 -> HTTP 200 + code=501011 + 无 data
+        for (String query : List.of(
+                "?lng=121.473962",
+                "?lat=31.234567",
+                "?lng=121.473962&lat=31.234567&radiusMeters=99",
+                "?lng=121.473962&lat=31.234567&radiusMeters=50001",
+                "?lng=121.473962&lat=31.234567&radiusMeters=5000.0",
+                "?lng=NaN&lat=31.234567",
+                "?lng=181&lat=31.234567",
+                "?lng=121.473962&lat=91",
+                "?lng=121.473962&lat=31.234567&radiusMeters=",
+                "?radiusMeters=5000")) {
+            JsonNode invalid = adminCall(HttpMethod.GET, MOBILE_BASE + "/list" + query, null);
+            assertThat(invalid.get("code").asText()).as("query=%s", query).isEqualTo("501011");
+            assertThat(invalid.get("message").asText()).isNotBlank();
+            assertThat(invalid.has("data")).isFalse();
+        }
+
+        // 全空参数等价无定位：返回全部可见网点且 distanceMeters=null
+        JsonNode blank = adminCall(HttpMethod.GET,
+                MOBILE_BASE + "/list?lng=&lat=&radiusMeters=", null);
+        assertThat(blank.get("code").asText()).isEqualTo("000000");
+        assertThat(blank.get("data")).hasSize(5);
+        for (JsonNode item : blank.get("data")) {
+            assertThat(item.has("distanceMeters")).isTrue();
+            assertThat(item.get("distanceMeters").isNull()).isTrue();
+        }
+
+        // ORG 上游故障：带定位也不得伪装空列表，仍 501005
+        stubOrgUnavailable();
+        JsonNode orgDown = adminCall(HttpMethod.GET,
+                MOBILE_BASE + "/list?lng=121.473962&lat=31.234567&radiusMeters=5000", null);
+        assertThat(orgDown.get("code").asText()).isEqualTo("501005");
+        assertThat(orgDown.has("data")).isFalse();
     }
 
     // ==================== 6. 内部 Feign 状态契约 ====================
